@@ -35,6 +35,7 @@ type logsJSONExporter struct {
 		AttributeKeys bool
 		EventName     bool
 	}
+	schemaRetry schemaRetry
 }
 
 func newLogsJSONExporter(logger *zap.Logger, cfg *Config) *logsJSONExporter {
@@ -67,7 +68,8 @@ func (e *logsJSONExporter) start(ctx context.Context, _ component.Host) error {
 
 	err = e.detectSchemaFeatures(ctx)
 	if err != nil {
-		e.logger.Error("schema detection failed", zap.Error(err))
+		e.logger.Error("schema detection failed, trying again before the next insert", zap.Error(err))
+		e.schemaRetry.needed.Store(true)
 	}
 
 	if err := e.renderInsertLogsJSONSQL(); err != nil {
@@ -118,6 +120,16 @@ func (e *logsJSONExporter) shutdown(_ context.Context) error {
 }
 
 func (e *logsJSONExporter) pushLogsData(ctx context.Context, ld plog.Logs) error {
+	err := e.schemaRetry.run(func() error {
+		if err := e.detectSchemaFeatures(ctx); err != nil {
+			return err
+		}
+		return e.renderInsertLogsJSONSQL()
+	})
+	if err != nil {
+		return err
+	}
+
 	batch, err := e.db.PrepareBatch(ctx, e.insertSQL)
 	if err != nil {
 		return err

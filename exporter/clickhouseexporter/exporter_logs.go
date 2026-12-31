@@ -27,6 +27,7 @@ type logsExporter struct {
 	schemaFeatures struct {
 		EventName bool
 	}
+	schemaRetry schemaRetry
 
 	logger *zap.Logger
 	cfg    *Config
@@ -62,7 +63,8 @@ func (e *logsExporter) start(ctx context.Context, _ component.Host) error {
 
 	err = e.detectSchemaFeatures(ctx)
 	if err != nil {
-		e.logger.Error("schema detection failed", zap.Error(err))
+		e.logger.Error("schema detection failed, trying again before the next insert", zap.Error(err))
+		e.schemaRetry.needed.Store(true)
 	}
 
 	if err := e.renderInsertLogsSQL(); err != nil {
@@ -100,6 +102,16 @@ func (e *logsExporter) shutdown(_ context.Context) error {
 }
 
 func (e *logsExporter) pushLogsData(ctx context.Context, ld plog.Logs) error {
+	err := e.schemaRetry.run(func() error {
+		if err := e.detectSchemaFeatures(ctx); err != nil {
+			return err
+		}
+		return e.renderInsertLogsSQL()
+	})
+	if err != nil {
+		return err
+	}
+
 	batch, err := e.db.PrepareBatch(ctx, e.insertSQL)
 	if err != nil {
 		return err
